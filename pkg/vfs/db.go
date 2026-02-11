@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -16,11 +17,15 @@ type DB struct {
 
 // NewDB 创建新的数据库连接
 func NewDB(dbPath string) (*DB, error) {
+	Info("Opening database: %s", dbPath)
+	start := time.Now()
+	
 	// 确保目录存在
 	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
+	Debug("Created directory: %s", dir)
 
 	conn, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-64000")
 	if err != nil {
@@ -30,12 +35,14 @@ func NewDB(dbPath string) (*DB, error) {
 	// 设置连接池
 	conn.SetMaxOpenConns(10)
 	conn.SetMaxIdleConns(5)
+	Debug("Database connection pool configured")
 
 	db := &DB{conn: conn}
 	if err := db.initSchema(); err != nil {
 		return nil, fmt.Errorf("failed to init schema: %w", err)
 	}
 
+	Info("Database opened in %v", time.Since(start))
 	return db, nil
 }
 

@@ -17,9 +17,14 @@ var (
 	vfsys  *vfs.VFS
 )
 
+var verbose int
+
 func main() {
 	// 加载 .env 文件
 	loadEnv()
+
+	// 初始化日志系统
+	vfs.InitLogger()
 
 	// 获取数据库路径
 	dbPath = os.Getenv("VFS_DB_PATH")
@@ -32,27 +37,72 @@ func main() {
 		dbPath = filepath.Join(wd, dbPath)
 	}
 
-	var err error
-	vfsys, err = vfs.NewVFS(dbPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error initializing VFS: %v\n", err)
-		os.Exit(1)
-	}
-	defer vfsys.Close()
-
 	rootCmd := &cobra.Command{
 		Use:   "vfscli",
 		Short: "A SQLite-based virtual filesystem CLI",
 		Long:  "A command-line interface for managing a virtual filesystem with permission control, users, and groups.",
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			// 设置日志级别
+			vfs.SetLogLevelFromCount(verbose)
+			
+			vfs.Info("Starting vfscli, log level: %d", verbose)
+			vfs.Debug("Database path: %s", dbPath)
+
 			// 每个命令执行前检查 API Key
-			if cmd.Name() != "help" && cmd.Name() != "version" {
+			if cmd.Name() != "help" && cmd.Name() != "version" && cmd.Name() != "init" {
 				apiKey = os.Getenv("VFS_API_KEY")
+				if flagAPIKey, _ := cmd.Flags().GetString("api-key"); flagAPIKey != "" {
+					apiKey = flagAPIKey
+				}
 			}
 		},
 	}
 
 	rootCmd.PersistentFlags().StringVar(&apiKey, "api-key", "", "API Key for authentication (overrides VFS_API_KEY env)")
+	rootCmd.PersistentFlags().CountVarP(&verbose, "verbose", "v", "Enable verbose logging (-v=INFO, -vv=DEBUG, -vvv=DDEBUG)")
+
+	// 延迟初始化 VFS（在 PersistentPreRun 中）
+	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		// 设置日志级别
+		vfs.SetLogLevelFromCount(verbose)
+		vfs.InitLogger()
+		
+		var err error
+		vfsys, err = vfs.NewVFS(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error initializing VFS: %v\n", err)
+			os.Exit(1)
+		}
+
+		// 每个命令执行前检查 API Key（除了 init 和 help）
+		if cmd.Name() != "help" && cmd.Name() != "version" && cmd.Name() != "init" {
+			apiKey = os.Getenv("VFS_API_KEY")
+			if flagAPIKey, _ := cmd.Flags().GetString("api-key"); flagAPIKey != "" {
+				apiKey = flagAPIKey
+			}
+			
+			// 获取当前用户并设置到 logger
+			if apiKey != "" {
+				if user, err := vfsys.GetUserByAPIKey(apiKey); err == nil {
+					vfs.SetCurrentUser(user)
+					vfs.Info("Authenticated as user: %s (id=%d, isRoot=%v)", user.Username, user.ID, user.IsRoot)
+				} else {
+					vfs.Error("Authentication failed: invalid API Key")
+				}
+			}
+		}
+		
+		vfs.Info("Starting vfscli")
+		vfs.Debug("Database path: %s", dbPath)
+	}
+
+	// 在命令结束时关闭 VFS
+	rootCmd.PersistentPostRun = func(cmd *cobra.Command, args []string) {
+		if vfsys != nil {
+			vfs.Info("Closing VFS")
+			vfsys.Close()
+		}
+	}
 
 	// 添加子命令
 	rootCmd.AddCommand(userCmd())
@@ -86,7 +136,14 @@ func getCurrentUser() (*vfs.User, *vfs.Group, error) {
 
 	user, err := vfsys.GetUserByAPIKey(apiKey)
 	if err != nil {
+		vfs.Error("Authentication failed: invalid API Key")
 		return nil, nil, fmt.Errorf("invalid API Key: %v", err)
+	}
+	
+	// 设置当前用户到 logger（如果尚未设置）
+	if vfs.GetCurrentUser() == nil {
+		vfs.SetCurrentUser(user)
+		vfs.Info("Authenticated as user: %s (id=%d, isRoot=%v)", user.Username, user.ID, user.IsRoot)
 	}
 
 	// 获取用户的主组（第一个组）
@@ -755,6 +812,14 @@ func loadEnv() {
 			os.Setenv(key, value)
 		}
 	}
+}
+
+// truncate 截断字符串
+func truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
 }
 
 

@@ -36,6 +36,8 @@ func (vfs *VFS) GetDB() *DB {
 
 // CreateUser 创建用户
 func (vfs *VFS) CreateUser(username, apiKey string) (*User, error) {
+	Info("Creating user: %s", username)
+	
 	// 检查是否已存在用户
 	var count int
 	err := vfs.db.GetDB().QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
@@ -45,6 +47,9 @@ func (vfs *VFS) CreateUser(username, apiKey string) (*User, error) {
 
 	// 第一个用户是 root
 	isRoot := count == 0
+	if isRoot {
+		Info("First user, setting as root")
+	}
 
 	result, err := vfs.db.GetDB().Exec(
 		"INSERT INTO users (username, api_key, is_root) VALUES (?, ?, ?)",
@@ -55,6 +60,8 @@ func (vfs *VFS) CreateUser(username, apiKey string) (*User, error) {
 	}
 
 	id, _ := result.LastInsertId()
+	Info("User created: id=%d, username=%s, isRoot=%v", id, username, isRoot)
+	
 	return &User{
 		ID:        id,
 		Username:  username,
@@ -224,8 +231,11 @@ func (vfs *VFS) GetUserGroups(userID int64) ([]*Group, error) {
 
 // ResolvePath 解析路径为文件
 func (vfs *VFS) ResolvePath(filePath string) (*File, error) {
+	DDebug("Resolving path: %s", filePath)
+	
 	filePath = path.Clean(filePath)
 	if filePath == "/" {
+		DDebug("Path is root")
 		return vfs.getRoot()
 	}
 
@@ -242,13 +252,16 @@ func (vfs *VFS) ResolvePath(filePath string) (*File, error) {
 			continue
 		}
 
+		DDebug("Looking for part: %s", part)
 		file, err := vfs.getFileByNameAndParent(part, current.ID)
 		if err != nil {
+			Debug("Path not found: %s", strings.Join(parts[:i+1], "/"))
 			return nil, fmt.Errorf("path not found: %s", strings.Join(parts[:i+1], "/"))
 		}
 		current = file
 	}
 
+	DDebug("Path resolved: id=%d, name=%s", current.ID, current.Name)
 	return current, nil
 }
 

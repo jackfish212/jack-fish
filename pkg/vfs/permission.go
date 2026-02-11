@@ -35,35 +35,48 @@ func NewPermissionChecker(user *User, group *Group) *PermissionChecker {
 func (pc *PermissionChecker) CheckPermission(file *File, permType rune) bool {
 	// root 用户有所有权限
 	if pc.user != nil && pc.user.IsRoot {
+		DDebug("Permission check: user is root, allowing all permissions")
 		return true
 	}
 
 	var requiredPerm int
+	permName := "?"
 	switch permType {
 	case 'r':
 		requiredPerm = PermRead
+		permName = "read"
 	case 'w':
 		requiredPerm = PermWrite
+		permName = "write"
 	case 'x':
 		requiredPerm = PermExecute
+		permName = "execute"
 	default:
 		return false
 	}
 
 	permissions := file.Permissions
+	DDebug("Checking %s permission: file=%s, perm=%03d, user=%d, file_owner=%d, file_group=%d",
+		permName, file.Name, permissions, pc.user.ID, file.OwnerID, file.GroupID)
 
 	// 检查是否是 owner
 	if pc.user != nil && file.OwnerID == pc.user.ID {
-		return (permissions/100)%10 >= requiredPerm
+		ownerPerm := (permissions / 100) % 10
+		DDebug("User is owner, owner perm=%d, required=%d", ownerPerm, requiredPerm)
+		return ownerPerm >= requiredPerm
 	}
 
 	// 检查是否是 group 成员
 	if pc.user != nil && pc.group != nil && file.GroupID == pc.group.ID {
-		return (permissions/10)%10 >= requiredPerm
+		groupPerm := (permissions / 10) % 10
+		DDebug("User is in group, group perm=%d, required=%d", groupPerm, requiredPerm)
+		return groupPerm >= requiredPerm
 	}
 
 	// 其他用户
-	return permissions%10 >= requiredPerm
+	otherPerm := permissions % 10
+	DDebug("User is other, other perm=%d, required=%d", otherPerm, requiredPerm)
+	return otherPerm >= requiredPerm
 }
 
 // CheckRead 检查读权限

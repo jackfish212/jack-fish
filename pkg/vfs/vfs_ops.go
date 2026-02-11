@@ -16,6 +16,8 @@ func (vfs *VFS) Mkdir(dirPath string, user *User, group *Group, perm int) error 
 		return fmt.Errorf("authentication required")
 	}
 
+	Info("Creating directory: %s (perm=%03d)", dirPath, perm)
+	
 	dirPath = path.Clean(dirPath)
 	if dirPath == "/" {
 		return fmt.Errorf("root directory already exists")
@@ -30,17 +32,20 @@ func (vfs *VFS) Mkdir(dirPath string, user *User, group *Group, perm int) error 
 	if !parent.IsDir {
 		return fmt.Errorf("parent is not a directory")
 	}
+	Debug("Parent directory: id=%d, name=%s, level=%d", parent.ID, parent.Name, parent.Level)
 
 	// 检查是否有父目录的写权限
 	checker := NewPermissionChecker(user, group)
 	if !checker.CheckWrite(parent) {
 		return fmt.Errorf("permission denied")
 	}
+	Debug("Write permission check passed")
 
 	// 检查目录层级（最多4级）
 	if parent.Level >= 3 {
 		return fmt.Errorf("maximum directory depth (4 levels) exceeded")
 	}
+	Debug("Level check passed: new level will be %d", parent.Level+1)
 
 	// 检查目录是否已存在
 	dirName := path.Base(dirPath)
@@ -58,6 +63,7 @@ func (vfs *VFS) Mkdir(dirPath string, user *User, group *Group, perm int) error 
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
+	Info("Directory created: %s", dirPath)
 	return nil
 }
 
@@ -118,6 +124,8 @@ func (vfs *VFS) CreateFile(filePath string, content string, user *User, group *G
 		return fmt.Errorf("authentication required")
 	}
 
+	Info("Creating file: %s (size=%d, perm=%03d)", filePath, len(content), perm)
+	
 	filePath = path.Clean(filePath)
 	if filePath == "/" {
 		return fmt.Errorf("cannot create file at root")
@@ -132,6 +140,7 @@ func (vfs *VFS) CreateFile(filePath string, content string, user *User, group *G
 	if !parent.IsDir {
 		return fmt.Errorf("parent is not a directory")
 	}
+	Debug("Parent directory: id=%d, name=%s", parent.ID, parent.Name)
 
 	// 检查是否有父目录的写权限
 	checker := NewPermissionChecker(user, group)
@@ -158,7 +167,11 @@ func (vfs *VFS) CreateFile(filePath string, content string, user *User, group *G
 			"UPDATE files SET content = ?, updated_at = ? WHERE id = ?",
 			content, time.Now(), existing.ID,
 		)
-		return err
+		if err != nil {
+			return fmt.Errorf("failed to update file: %w", err)
+		}
+		Info("File updated: %s", filePath)
+		return nil
 	}
 
 	// 创建新文件
@@ -170,6 +183,7 @@ func (vfs *VFS) CreateFile(filePath string, content string, user *User, group *G
 		return fmt.Errorf("failed to create file: %w", err)
 	}
 
+	Info("File created: %s", filePath)
 	return nil
 }
 
@@ -179,6 +193,8 @@ func (vfs *VFS) ReadFile(filePath string, user *User, group *Group) (string, err
 		return "", fmt.Errorf("authentication required")
 	}
 
+	Debug("Reading file: %s", filePath)
+	
 	filePath = path.Clean(filePath)
 	file, err := vfs.ResolvePath(filePath)
 	if err != nil {
@@ -191,9 +207,11 @@ func (vfs *VFS) ReadFile(filePath string, user *User, group *Group) (string, err
 	// 检查读权限
 	checker := NewPermissionChecker(user, group)
 	if !checker.CheckRead(file) {
+		Debug("Read permission denied for file: %s", filePath)
 		return "", fmt.Errorf("permission denied")
 	}
 
+	Info("File read: %s (size=%d)", filePath, len(file.Content))
 	return file.Content, nil
 }
 
@@ -203,6 +221,8 @@ func (vfs *VFS) Delete(filePath string, user *User, group *Group, recursive bool
 		return fmt.Errorf("authentication required")
 	}
 
+	Info("Deleting: %s (recursive=%v)", filePath, recursive)
+	
 	filePath = path.Clean(filePath)
 	if filePath == "/" {
 		return fmt.Errorf("cannot delete root directory")
@@ -221,6 +241,7 @@ func (vfs *VFS) Delete(filePath string, user *User, group *Group, recursive bool
 
 	checker := NewPermissionChecker(user, group)
 	if !checker.CheckWrite(parent) {
+		Debug("Delete permission denied for parent of: %s", filePath)
 		return fmt.Errorf("permission denied")
 	}
 
@@ -234,6 +255,7 @@ func (vfs *VFS) Delete(filePath string, user *User, group *Group, recursive bool
 		if err != nil {
 			return err
 		}
+		Debug("Directory contains %d items", count)
 		if count > 0 && !recursive {
 			return fmt.Errorf("directory not empty, use -r to remove recursively")
 		}
@@ -241,6 +263,11 @@ func (vfs *VFS) Delete(filePath string, user *User, group *Group, recursive bool
 
 	// 删除文件/目录（级联删除由外键约束处理）
 	_, err = vfs.db.GetDB().Exec("DELETE FROM files WHERE id = ?", file.ID)
+	if err != nil {
+		return fmt.Errorf("failed to delete: %w", err)
+	}
+
+	Info("Deleted: %s", filePath)
 	return err
 }
 
@@ -250,6 +277,8 @@ func (vfs *VFS) Move(srcPath, dstPath string, user *User, group *Group) error {
 		return fmt.Errorf("authentication required")
 	}
 
+	Info("Moving: %s -> %s", srcPath, dstPath)
+	
 	srcPath = path.Clean(srcPath)
 	dstPath = path.Clean(dstPath)
 
@@ -269,6 +298,7 @@ func (vfs *VFS) Move(srcPath, dstPath string, user *User, group *Group) error {
 		return err
 	}
 	if !checker.CheckWrite(srcParent) {
+		Debug("Move permission denied for source: %s", srcPath)
 		return fmt.Errorf("permission denied for source")
 	}
 
@@ -284,6 +314,7 @@ func (vfs *VFS) Move(srcPath, dstPath string, user *User, group *Group) error {
 
 	// 检查目标父目录的写权限
 	if !checker.CheckWrite(dstParent) {
+		Debug("Move permission denied for destination: %s", dstPath)
 		return fmt.Errorf("permission denied for destination")
 	}
 
@@ -313,6 +344,7 @@ func (vfs *VFS) Move(srcPath, dstPath string, user *User, group *Group) error {
 	if src.IsDir {
 		levelDiff := dstParent.Level + 1 - src.Level
 		if levelDiff != 0 {
+			Debug("Updating children levels by %d", levelDiff)
 			_, err = vfs.updateChildrenLevel(src.ID, levelDiff)
 			if err != nil {
 				return fmt.Errorf("failed to update children levels: %w", err)
@@ -320,6 +352,7 @@ func (vfs *VFS) Move(srcPath, dstPath string, user *User, group *Group) error {
 		}
 	}
 
+	Info("Moved: %s -> %s", srcPath, dstPath)
 	return nil
 }
 
@@ -337,6 +370,8 @@ func (vfs *VFS) Chmod(filePath string, perm int, user *User, group *Group) error
 		return fmt.Errorf("authentication required")
 	}
 
+	Info("Changing permissions: %s -> %03d", filePath, perm)
+	
 	filePath = path.Clean(filePath)
 	file, err := vfs.ResolvePath(filePath)
 	if err != nil {
@@ -352,7 +387,12 @@ func (vfs *VFS) Chmod(filePath string, perm int, user *User, group *Group) error
 		"UPDATE files SET permissions = ?, updated_at = ? WHERE id = ?",
 		perm, time.Now(), file.ID,
 	)
-	return err
+	if err != nil {
+		return fmt.Errorf("failed to change permissions: %w", err)
+	}
+
+	Info("Permissions changed: %s -> %03d", filePath, perm)
+	return nil
 }
 
 // Chown 修改所有者
@@ -423,7 +463,10 @@ func (vfs *VFS) SearchContent(keyword string, user *User, group *Group) ([]*File
 		return nil, fmt.Errorf("authentication required")
 	}
 
+	Info("Searching content for: %s", keyword)
+	
 	checker := NewPermissionChecker(user, group)
+	start := time.Now()
 
 	rows, err := vfs.db.GetDB().Query(
 		`SELECT f.id, f.name, f.is_dir, LENGTH(f.content), u.username, g.name, f.permissions, f.level, f.updated_at 
@@ -453,12 +496,14 @@ func (vfs *VFS) SearchContent(keyword string, user *User, group *Group) ([]*File
 			continue
 		}
 		if !checker.CheckRead(file) {
+			DDebug("Skipping file %s (permission denied)", info.Name)
 			continue
 		}
 
 		files = append(files, &info)
 	}
 
+	Info("Search completed in %v, found %d files", time.Since(start), len(files))
 	return files, nil
 }
 
